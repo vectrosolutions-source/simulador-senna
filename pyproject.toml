@@ -1,0 +1,19 @@
+[project]
+name = "simulador-senna"
+version = "0.1.0"
+description = "Simulador Senna — simulador offline e núcleo de execução (T03+)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.168.2",
+    "pydantic==2.14.4",
+    "httpx==0.29.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

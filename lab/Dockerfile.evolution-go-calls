@@ -1,0 +1,33 @@
+# Dockerfile ajustado para goippro-main/evolution-go-calls
+# Branch: codex/whatsapp-voice-calls | SHA fixado: 213771949a29269431f7450f5a8be7e8fe41fa75
+# Correção em relação ao Dockerfile original (T01): copia ./third_party/meowcaller antes
+# de `go mod download`, pois go.mod:36 declara `replace github.com/purpshell/meowcaller => ./third_party/meowcaller`.
+
+FROM golang:1.25.0-alpine AS build
+
+RUN apk update && apk add --no-cache git build-base libjpeg-turbo-dev libwebp-dev
+
+WORKDIR /build
+
+COPY go.mod go.sum ./
+COPY third_party/meowcaller ./third_party/meowcaller
+RUN go mod download
+
+COPY . .
+
+ARG VERSION=lab-21377194
+RUN CGO_ENABLED=1 go build -ldflags "-X main.version=${VERSION}" -o server ./cmd/evolution-go
+
+FROM alpine:3.19.1 AS final
+
+RUN apk update && apk add --no-cache tzdata ffmpeg libjpeg-turbo libwebp poppler-utils
+
+WORKDIR /app
+
+COPY --from=build /build/server .
+COPY --from=build /build/manager/dist ./manager/dist
+COPY --from=build /build/VERSION ./VERSION
+
+ENV TZ=America/Sao_Paulo
+
+ENTRYPOINT ["/app/server"]

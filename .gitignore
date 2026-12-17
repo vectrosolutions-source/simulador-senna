@@ -1,0 +1,22 @@
+# Ambiente e segredos (nunca versionar)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python (para T03+)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Artefatos locais de laboratório e mídia temporária
+lab/build-cache/
+lab/tmp/
+*.wav
+*.ogg
+*.opus
+*.mp3
+*.pcm
+.DS_Store

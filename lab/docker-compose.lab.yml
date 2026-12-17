@@ -1,0 +1,64 @@
+# Laboratório isolado do Simulador Senna (T02)
+# - NÃO compartilha rede, portas ou volumes com a Evolution existente (evolution_evolution-api_instances)
+#   nem com EasyPanel/Supabase na VPS 194.163.185.185.
+# - Bind exclusivamente em 127.0.0.1 (UFW está inativo na VPS 194; acesso somente via túnel SSH).
+# - Limites de memória definidos devido a swap = 0B na VPS 194 (5,9 GiB disponíveis).
+# - Este arquivo apenas prepara a configuração; NÃO implantar sem autorização explícita (T04+).
+
+name: senna-lab
+
+services:
+  senna-lab-postgres:
+    image: postgres:16-alpine
+    container_name: senna-lab-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: senna_lab
+      POSTGRES_PASSWORD: ${EVOGO_POSTGRES_PASSWORD:?Defina EVOGO_POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: evogo_auth
+    volumes:
+      - senna_lab_pg_data:/var/lib/postgresql/data
+    networks:
+      - senna_lab_net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U senna_lab -d evogo_auth"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  senna-lab-gateway:
+    # Construir localmente/isoladamente a partir do checkout fixado no SHA
+    # 213771949a29269431f7450f5a8be7e8fe41fa75 (branch codex/whatsapp-voice-calls)
+    # usando lab/Dockerfile.evolution-go-calls (corrige replace ./third_party/meowcaller).
+    image: senna-lab/evolution-go-calls:21377194
+    container_name: senna-lab-gateway
+    restart: unless-stopped
+    depends_on:
+      senna-lab-postgres:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: "8080"
+      CLIENT_NAME: ${EVOGO_CLIENT_NAME:-senna-lab}
+      GLOBAL_API_KEY: ${EVOGO_GLOBAL_API_KEY:?Defina EVOGO_GLOBAL_API_KEY no .env}
+      CALL_STREAM_SIGNING_KEY: ${CALL_STREAM_SIGNING_KEY:?Defina CALL_STREAM_SIGNING_KEY no .env}
+      POSTGRES_AUTH_DB: postgresql://senna_lab:${EVOGO_POSTGRES_PASSWORD}@senna-lab-postgres:5432/evogo_auth?sslmode=disable
+      POSTGRES_USERS_DB: postgresql://senna_lab:${EVOGO_POSTGRES_PASSWORD}@senna-lab-postgres:5432/evogo_auth?sslmode=disable
+      DATABASE_SAVE_MESSAGES: "false"
+      WADEBUG: ${EVOGO_WADEBUG:-INFO}
+      LOGTYPE: ${EVOGO_LOGTYPE:-console}
+      WEBHOOK_URL: ${EVOGO_WEBHOOK_URL:-}
+    ports:
+      - "127.0.0.1:18080:8080"
+    networks:
+      - senna_lab_net
+    mem_limit: 512m
+
+networks:
+  senna_lab_net:
+    name: senna_lab_net
+    driver: bridge
+
+volumes:
+  senna_lab_pg_data:
+    name: senna_lab_pg_data

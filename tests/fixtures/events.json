@@ -1,0 +1,39 @@
+{
+  "text_event": {
+    "v": 1,
+    "instance": "lab",
+    "event_id": "e1",
+    "contact": "u1",
+    "kind": "text",
+    "text": "Vamos falar de Mônaco?",
+    "at": "2026-12-17T14:00:00Z"
+  },
+  "call_offer_event": {
+    "v": 1,
+    "instance": "lab",
+    "event_id": "e2",
+    "contact": "u1",
+    "kind": "call.offer",
+    "call_id": "c1",
+    "at": "2026-12-17T14:01:00Z"
+  },
+  "voice_note_event": {
+    "v": 1,
+    "instance": "lab",
+    "event_id": "e3",
+    "contact": "u1",
+    "kind": "voice_note",
+    "media_ref": "lab://media/synthetic-note-001",
+    "at": "2026-12-17T14:02:00Z"
+  },
+  "call_end_event": {
+    "v": 1,
+    "instance": "lab",
+    "event_id": "e4",
+    "contact": "u1",
+    "kind": "call.end",
+    "call_id": "c1",
+    "reason": "remote_hangup",
+    "at": "2026-12-17T14:03:00Z"
+  }
+}
