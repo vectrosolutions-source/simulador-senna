@@ -945,3 +945,108 @@ def test_g06_root_info_logs_exclude_url_and_preserve_global_httpx_policy(
     with caplog.at_level(logging.INFO):
         asyncio.run(_outside())
     assert any("https://example.invalid/ping" in rec.getMessage() for rec in caplog.records)
+
+
+def test_g05_finish_reason_null_with_text_raises_protocol_before_yield() -> None:
+    clock = FakeClock()
+    calls = 0
+    bad_ev = _sse_event(
+        {
+            "modelVersion": ALLOWED_GEMINI_MODEL,
+            "candidates": [
+                {
+                    "index": 0,
+                    "finishReason": None,
+                    "content": {"parts": [{"text": "texto-nao-entregue"}]},
+                }
+            ],
+        }
+    )
+    stop_ev = _sse_event(
+        {
+            "modelVersion": ALLOWED_GEMINI_MODEL,
+            "candidates": [{"index": 0, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 1, "totalTokenCount": 3},
+        }
+    )
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=bad_ev + stop_ev)
+
+    service = build_service(
+        _settings(),
+        clock,
+        env={
+            "DIALOGUE_PROVIDER": "gemini",
+            "MONTHLY_LIMIT": "1.00",
+            "GEMINI_MODEL": ALLOWED_GEMINI_MODEL,
+            "GEMINI_API_KEY": "synthetic-key",
+        },
+        transport=httpx.MockTransport(_handler),
+        tariff=_tariff(),
+    )
+
+    async def _run() -> None:
+        async with aclosing(service.responder(_ctx(), _turn(turn_id="t-null-fr"), Cancellation(0))) as gen:
+            with pytest.raises(DialogueError) as exc:
+                await anext(gen)
+            assert (exc.value.code, exc.value.partial, exc.value.retryable) == ("PROTOCOL", False, False)
+
+    asyncio.run(_run())
+    assert calls == 1
+    assert service._budget.exposure(clock.now().strftime("%Y-%m")) > 0
+
+
+def test_g06_independent_httpx_client_logs_info_while_stream_paused_at_yield(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FakeClock()
+    ev1 = _sse_event(
+        {
+            "modelVersion": ALLOWED_GEMINI_MODEL,
+            "candidates": [{"index": 0, "content": {"parts": [{"text": "parte-1"}]}}],
+        }
+    )
+    ev2 = _sse_event(
+        {
+            "modelVersion": ALLOWED_GEMINI_MODEL,
+            "candidates": [{"index": 0, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+        }
+    )
+    service = build_service(
+        _settings(),
+        clock,
+        env={
+            "DIALOGUE_PROVIDER": "gemini",
+            "MONTHLY_LIMIT": "1.00",
+            "GEMINI_MODEL": ALLOWED_GEMINI_MODEL,
+            "GEMINI_API_KEY": "synthetic-key",
+        },
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=ev1 + ev2)
+        ),
+        tariff=_tariff(),
+    )
+    probe_url = "https://generativelanguage.googleapis.com/independent-probe"
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(204)),
+            trust_env=False,
+        ) as other:
+            async with aclosing(service.responder(_ctx(), _turn(turn_id="t-yield-log"), Cancellation(0))) as gen:
+                first = await anext(gen)
+                assert first.text == "parte-1"
+                resp = await other.get(probe_url)
+                assert resp.status_code == 204
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(_run())
+
+    assert any(rec.name == "httpx" and probe_url in rec.getMessage() for rec in caplog.records)
+    assert not any("streamGenerateContent" in rec.getMessage() for rec in caplog.records)
+    assert not logging.getLogger("httpx").filters
+    assert not logging.getLogger("httpcore").filters

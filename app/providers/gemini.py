@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import codecs
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import logging
 from typing import Any, Literal, TypeGuard
@@ -27,26 +29,30 @@ _SAFETY_FINISH_REASONS = frozenset(
     }
 )
 _ALLOWED_PART_KEYS = frozenset({"text", "thought"})
-_HTTPX_SUPPRESS_DEPTH = 0
-_HTTPX_FILTER_INSTALLED = False
 _GEMINI_HOST = "generativelanguage.googleapis.com"
+_SUPPRESS_HTTPX_LOGS: ContextVar[bool] = ContextVar("_suppress_httpx_logs", default=False)
 
 
-class _HttpxLogFilter(logging.Filter):
+class _ScopedHttpxLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if _HTTPX_SUPPRESS_DEPTH > 0 and _GEMINI_HOST in record.getMessage():
+        if _SUPPRESS_HTTPX_LOGS.get() and _GEMINI_HOST in record.getMessage():
             return False
         return True
 
 
-def _ensure_httpx_log_filter() -> None:
-    global _HTTPX_FILTER_INSTALLED
-    if _HTTPX_FILTER_INSTALLED:
-        return
-    flt = _HttpxLogFilter()
-    for logger_name in ("httpx", "httpcore"):
-        logging.getLogger(logger_name).addFilter(flt)
-    _HTTPX_FILTER_INSTALLED = True
+@contextmanager
+def _suppress_httpx_logs() -> Iterator[None]:
+    flt = _ScopedHttpxLogFilter()
+    loggers = [logging.getLogger(name) for name in ("httpx", "httpcore")]
+    for lgr in loggers:
+        lgr.addFilter(flt)
+    token = _SUPPRESS_HTTPX_LOGS.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_HTTPX_LOGS.reset(token)
+        for lgr in loggers:
+            lgr.removeFilter(flt)
 
 
 def _is_non_neg_int(val: Any) -> TypeGuard[int]:
@@ -118,30 +124,32 @@ class GeminiProvider:
             },
         }
 
-        global _HTTPX_SUPPRESS_DEPTH
-        _ensure_httpx_log_filter()
-        _HTTPX_SUPPRESS_DEPTH += 1
-        try:
-            timeout = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=10.0)
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                trust_env=False,
-                follow_redirects=False,
-                timeout=timeout,
-            ) as client:
-                try:
-                    async with client.stream("POST", url, headers=headers, json=body) as response:
-                        self._check_http_response(response)
-                        async for event in self._iter_sse_events(response, cancel):
-                            yield event
-                except DialogueError:
-                    raise
-                except httpx.TimeoutException:
-                    raise DialogueError("TIMEOUT", retryable=True) from None
-                except httpx.HTTPError:
-                    raise DialogueError("UNAVAILABLE", retryable=True) from None
-        finally:
-            _HTTPX_SUPPRESS_DEPTH = max(0, _HTTPX_SUPPRESS_DEPTH - 1)
+        timeout = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=10.0)
+        async with httpx.AsyncClient(
+            transport=self._transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=timeout,
+        ) as client:
+            stream_cm = client.stream("POST", url, headers=headers, json=body)
+            entered = False
+            try:
+                with _suppress_httpx_logs():
+                    response = await stream_cm.__aenter__()
+                    entered = True
+                self._check_http_response(response)
+                async for event in self._iter_sse_events(response, cancel):
+                    yield event
+            except DialogueError:
+                raise
+            except httpx.TimeoutException:
+                raise DialogueError("TIMEOUT", retryable=True) from None
+            except httpx.HTTPError:
+                raise DialogueError("UNAVAILABLE", retryable=True) from None
+            finally:
+                if entered:
+                    with _suppress_httpx_logs():
+                        await stream_cm.__aexit__(None, None, None)
 
     def _check_http_response(self, response: httpx.Response) -> None:
         status = response.status_code
@@ -305,9 +313,9 @@ class GeminiProvider:
         if not _is_non_neg_int(idx) or idx != 0:
             raise DialogueError("PROTOCOL")
 
-        finish_reason = cand.get("finishReason")
         is_stop = False
-        if finish_reason is not None:
+        if "finishReason" in cand:
+            finish_reason = cand["finishReason"]
             if not isinstance(finish_reason, str):
                 raise DialogueError("PROTOCOL")
             if stop_seen:
