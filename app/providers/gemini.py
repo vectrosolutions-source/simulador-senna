@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 from collections.abc import AsyncGenerator
 import json
+import logging
 from typing import Any, Literal, TypeGuard
 
 import httpx
@@ -26,6 +27,26 @@ _SAFETY_FINISH_REASONS = frozenset(
     }
 )
 _ALLOWED_PART_KEYS = frozenset({"text", "thought"})
+_HTTPX_SUPPRESS_DEPTH = 0
+_HTTPX_FILTER_INSTALLED = False
+_GEMINI_HOST = "generativelanguage.googleapis.com"
+
+
+class _HttpxLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _HTTPX_SUPPRESS_DEPTH > 0 and _GEMINI_HOST in record.getMessage():
+            return False
+        return True
+
+
+def _ensure_httpx_log_filter() -> None:
+    global _HTTPX_FILTER_INSTALLED
+    if _HTTPX_FILTER_INSTALLED:
+        return
+    flt = _HttpxLogFilter()
+    for logger_name in ("httpx", "httpcore"):
+        logging.getLogger(logger_name).addFilter(flt)
+    _HTTPX_FILTER_INSTALLED = True
 
 
 def _is_non_neg_int(val: Any) -> TypeGuard[int]:
@@ -97,24 +118,30 @@ class GeminiProvider:
             },
         }
 
-        timeout = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=10.0)
-        async with httpx.AsyncClient(
-            transport=self._transport,
-            trust_env=False,
-            follow_redirects=False,
-            timeout=timeout,
-        ) as client:
-            try:
-                async with client.stream("POST", url, headers=headers, json=body) as response:
-                    self._check_http_response(response)
-                    async for event in self._iter_sse_events(response, cancel):
-                        yield event
-            except DialogueError:
-                raise
-            except httpx.TimeoutException:
-                raise DialogueError("TIMEOUT", retryable=True) from None
-            except httpx.HTTPError:
-                raise DialogueError("UNAVAILABLE", retryable=True) from None
+        global _HTTPX_SUPPRESS_DEPTH
+        _ensure_httpx_log_filter()
+        _HTTPX_SUPPRESS_DEPTH += 1
+        try:
+            timeout = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=10.0)
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+            ) as client:
+                try:
+                    async with client.stream("POST", url, headers=headers, json=body) as response:
+                        self._check_http_response(response)
+                        async for event in self._iter_sse_events(response, cancel):
+                            yield event
+                except DialogueError:
+                    raise
+                except httpx.TimeoutException:
+                    raise DialogueError("TIMEOUT", retryable=True) from None
+                except httpx.HTTPError:
+                    raise DialogueError("UNAVAILABLE", retryable=True) from None
+        finally:
+            _HTTPX_SUPPRESS_DEPTH = max(0, _HTTPX_SUPPRESS_DEPTH - 1)
 
     def _check_http_response(self, response: httpx.Response) -> None:
         status = response.status_code
@@ -281,6 +308,8 @@ class GeminiProvider:
         finish_reason = cand.get("finishReason")
         is_stop = False
         if finish_reason is not None:
+            if not isinstance(finish_reason, str):
+                raise DialogueError("PROTOCOL")
             if stop_seen:
                 raise DialogueError("PROTOCOL")
             if finish_reason in _SAFETY_FINISH_REASONS:

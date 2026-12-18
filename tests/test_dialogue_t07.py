@@ -22,6 +22,7 @@ from app.dialogue import (
     DialogueError,
     DialogueService,
     End,
+    Hold,
     Past,
     Prompt,
     Scope,
@@ -262,14 +263,20 @@ def test_d02_cancel_after_first_and_tie_with_late_data_then_next_generation() ->
             yield Delta("tardio")
             yield End(Usage(0, 0))
 
-        service2 = DialogueService(FakeProvider(), _settings(), Budget(0, None, clock), clock)
+        fast_provider = _CountingDoubleProvider(_fast_script)
+        service2 = DialogueService(fast_provider, _settings(), Budget(0, None, clock), clock)
         token2 = Cancellation(2)
-        async with aclosing(
-            service2.responder(_ctx(), _turn(turn_id="t-2", channel="call", generation=2), token2)
-        ) as gen2:
-            segs = [s async for s in gen2]
-        assert len(segs) == 2
-        assert all(s.generation == 2 for s in segs)
+        token2.cancel()
+        late_segs: list[Segment] = []
+        with pytest.raises(DialogueError) as exc_tie:
+            async with aclosing(
+                service2.responder(_ctx(), _turn(turn_id="t-2", channel="call", generation=2), token2)
+            ) as gen2:
+                async for seg in gen2:
+                    late_segs.append(seg)
+        assert exc_tie.value.code == "CANCELLED"
+        assert late_segs == []
+        assert fast_provider.calls == 0
 
     asyncio.run(_run())
 
@@ -360,8 +367,9 @@ def test_d03_busy_same_contact_and_independent_other_contact() -> None:
     clock = FakeClock()
     gate = asyncio.Event()
 
-    async def _gated(_p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
-        await gate.wait()
+    async def _gated(p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
+        if p.messages[-1].text == "block-u1":
+            await gate.wait()
         yield Delta("ok")
         yield End(Usage(0, 0))
 
@@ -369,7 +377,7 @@ def test_d03_busy_same_contact_and_independent_other_contact() -> None:
 
     async def _run() -> None:
         s1 = _scope(contact_id="u1")
-        gen1 = service.responder(_ctx(s1), _turn(s1, turn_id="t1"), Cancellation(0))
+        gen1 = service.responder(_ctx(s1), _turn(s1, turn_id="t1", text="block-u1"), Cancellation(0))
         t1 = asyncio.create_task(anext(gen1))
         await asyncio.sleep(0)
 
@@ -378,11 +386,10 @@ def test_d03_busy_same_contact_and_independent_other_contact() -> None:
                 await anext(gen2)
         assert exc_busy.value.code == "BUSY"
 
-        # Outro contato autorizado é independente
+        # Outro contato autorizado é independente no mesmo singleton DialogueService
         s2 = _scope(contact_id="u2")
-        s_u2 = DialogueService(FakeProvider(), _settings(), Budget(0, None, clock), clock)
-        async with aclosing(s_u2.responder(_ctx(s2), _turn(s2, turn_id="t3"), Cancellation(0))) as gen_u2:
-            assert len([x async for x in gen_u2]) == 2
+        async with aclosing(service.responder(_ctx(s2), _turn(s2, turn_id="t3"), Cancellation(0))) as gen_u2:
+            assert [x.text async for x in gen_u2] == ["ok"]
 
         gate.set()
         await t1
@@ -610,3 +617,208 @@ def test_d06_usage_overrun_preserves_partial_and_logs_error(
         assert exc_frozen.value.code == "LEDGER_ERROR"
 
     asyncio.run(_run())
+
+
+def test_d03_aclose_failure_releases_contact_and_preserves_primary_error() -> None:
+    clock = FakeClock()
+    tariff = Tariff(
+        model_id="gemini-3.8-flash",
+        price_version="v1",
+        effective_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        currency="USD",
+        input_rate=1_250_000,
+        output_rate=2_500_000,
+    )
+    budget = Budget(100_000, tariff, clock)
+
+    class _FailingCloseProvider:
+        name: Literal["fake", "gemini"] = "gemini"  # type: ignore[assignment]
+        model_id = "gemini-3.8-flash"
+        fail_close = True
+
+        async def stream(self, _p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
+            try:
+                yield Delta("parte 1")
+                yield End(Usage(10, 5))
+            finally:
+                if self.fail_close:
+                    raise RuntimeError("close-boom")
+
+    provider = _FailingCloseProvider()
+    service = DialogueService(provider, _settings(), budget, clock)
+
+    async def _run() -> None:
+        # Caso 1: aclose durante cancelamento de gerador não mascara GeneratorExit nem prende contato
+        gen = service.responder(_ctx(), _turn(turn_id="t-c1"), Cancellation(0))
+        seg = await anext(gen)
+        assert seg.text == "parte 1"
+        await gen.aclose()
+        assert budget.exposure(clock.now().strftime("%Y-%m")) == 10_880
+
+        # Caso 2: aclose após fim normal converte erro de limpeza em INTERNAL e libera contato
+        provider.fail_close = True
+        with pytest.raises(DialogueError) as exc_end:
+            async with aclosing(service.responder(_ctx(), _turn(turn_id="t-c2"), Cancellation(0))) as gen2:
+                items = [s async for s in gen2]
+                assert len(items) == 1
+        assert exc_end.value.code == "INTERNAL"
+        assert exc_end.value.partial is True
+
+        # Caso 3: nova tentativa no mesmo contato funciona sem BUSY
+        provider.fail_close = False
+        async with aclosing(service.responder(_ctx(), _turn(turn_id="t-c3"), Cancellation(0))) as gen3:
+            assert [s.text async for s in gen3] == ["parte 1"]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("bad_allowed", ["false", "true", 1, 0, None])
+def test_d04_non_boolean_allowed_fails_closed_zero_dispatch(bad_allowed: object) -> None:
+    clock = FakeClock()
+    called = False
+
+    async def _script(_p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
+        nonlocal called
+        called = True
+        yield Delta("x")
+
+    service = DialogueService(_CountingDoubleProvider(_script), _settings(), Budget(0, None, clock), clock)
+
+    async def _run() -> None:
+        with pytest.raises(DialogueError) as exc:
+            ctx = Context(
+                scope=_scope(),
+                allowed=bad_allowed,  # type: ignore[arg-type]
+                deleted=False,
+                memory_opt_in=False,
+                first_turn=True,
+                started_monotonic=0.0,
+                history=(),
+            )
+            await anext(service.responder(ctx, _turn(), Cancellation(0)))
+        assert exc.value.code == "ACCESS_DENIED"
+
+    asyncio.run(_run())
+    assert called is False
+
+
+@pytest.mark.parametrize("bad_deleted", ["false", "true", 1, 0, None])
+def test_d04_non_boolean_deleted_fails_closed_zero_dispatch(bad_deleted: object) -> None:
+    clock = FakeClock()
+    called = False
+
+    async def _script(_p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
+        nonlocal called
+        called = True
+        yield Delta("x")
+
+    service = DialogueService(_CountingDoubleProvider(_script), _settings(), Budget(0, None, clock), clock)
+
+    async def _run() -> None:
+        with pytest.raises(DialogueError) as exc:
+            ctx = Context(
+                scope=_scope(),
+                allowed=True,
+                deleted=bad_deleted,  # type: ignore[arg-type]
+                memory_opt_in=False,
+                first_turn=True,
+                started_monotonic=0.0,
+                history=(),
+            )
+            await anext(service.responder(ctx, _turn(), Cancellation(0)))
+        assert exc.value.code == "ACCESS_DENIED"
+
+    asyncio.run(_run())
+    assert called is False
+
+
+def test_d05_mixed_memory_flags_max_pairs_and_timestamp_ties() -> None:
+    clock = FakeClock()
+    s = _scope()
+    s_other = _scope(session_ref="sess-other")
+    base = clock.now()
+
+    def _p(tid: str, role: str, text: str, sec: int, scope: Scope = s) -> Past:
+        return Past(
+            turn=Turn(scope=scope, turn_id=tid, channel="text", generation=0, text=text),
+            role=role,  # type: ignore[arg-type]
+            status="completed",
+            occurred_at=base + timedelta(seconds=sec),
+            expires_at=None,
+            delivered=True,
+        )
+
+    history = (
+        _p("cross-u", "user", "cross-u", -40, s_other),
+        _p("cross-a", "assistant", "cross-a", -39, s_other),
+        _p("same-u", "user", "same-u", -20, s),
+        _p("same-a", "assistant", "same-a", -19, s),
+    )
+    for mem_enabled, opt_in in ((True, False), (False, True)):
+        p = build_prompt(
+            _ctx(s, memory_opt_in=opt_in, history=history),
+            _turn(s, turn_id="t-cur", text="agora"),
+            _settings(memory_enabled=mem_enabled),
+            clock,
+        )
+        assert [m.text for m in p.messages] == ["same-u", "same-a", "agora"]
+
+    # Limite isolado de 4 pares (mensagens curtas bem abaixo de 8192 bytes) + empate de horário
+    short_pairs = tuple(
+        item
+        for i in range(5)
+        for item in (
+            _p(f"p{i}-0u", "user", f"u{i}", -10),
+            _p(f"p{i}-1a", "assistant", f"a{i}", -10),
+        )
+    )
+    p4 = build_prompt(_ctx(s, history=short_pairs), _turn(s, turn_id="t-cur", text="agora"), _settings(), clock)
+    assert [m.text for m in p4.messages] == ["u1", "a1", "u2", "a2", "u3", "a3", "u4", "a4", "agora"]
+
+
+def test_b03_service_cancel_before_dispatch_releases_hold() -> None:
+    clock = FakeClock()
+    tariff = Tariff(
+        model_id="gemini-3.8-flash",
+        price_version="v1",
+        effective_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        currency="USD",
+        input_rate=1_250_000,
+        output_rate=2_500_000,
+    )
+    token = Cancellation(0)
+    outcomes: list[str] = []
+
+    class _CancellingBudget(Budget):
+        async def reserve(self, session_ref: str, turn_id: str) -> Hold:
+            hold = await super().reserve(session_ref, turn_id)
+            token.cancel()
+            return hold
+
+        async def finish(self, hold: Hold, outcome: Literal["settled", "released", "uncertain"], usage: Usage | None = None) -> None:
+            outcomes.append(outcome)
+            await super().finish(hold, outcome, usage)
+
+    budget = _CancellingBudget(100_000, tariff, clock)
+    dispatched = False
+
+    class _GeminiDoubleProvider:
+        name: Literal["fake", "gemini"] = "gemini"  # type: ignore[assignment]
+        model_id = "gemini-3.8-flash"
+
+        async def stream(self, _p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
+            nonlocal dispatched
+            dispatched = True
+            yield Delta("never")
+
+    service = DialogueService(_GeminiDoubleProvider(), _settings(), budget, clock)
+
+    async def _run() -> None:
+        with pytest.raises(DialogueError) as exc:
+            await anext(service.responder(_ctx(), _turn(), token))
+        assert exc.value.code == "CANCELLED"
+
+    asyncio.run(_run())
+    assert dispatched is False
+    assert outcomes == ["released"]
+    assert budget.exposure(clock.now().strftime("%Y-%m")) == 0

@@ -748,3 +748,200 @@ def test_g06_zero_canary_leakage_in_logs_output_repr_and_errors(
     first_deltas = [r for r in caplog.records if getattr(r, "event", None) == "first_delta"]
     assert len(first_deltas) == 1
     assert getattr(first_deltas[0], "duration_ms", -1) >= 50
+
+
+def test_g02_real_utf8_multibyte_and_crlf_split() -> None:
+    clock = FakeClock()
+    ev1 = {
+        "modelVersion": ALLOWED_GEMINI_MODEL,
+        "candidates": [{"index": 0, "content": {"parts": [{"text": "Olá, coração! 🚀"}]}}],
+    }
+    ev2 = {
+        "modelVersion": ALLOWED_GEMINI_MODEL,
+        "candidates": [{"index": 0, "finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3, "totalTokenCount": 5},
+    }
+    raw1 = f"data: {json.dumps(ev1, ensure_ascii=False)}\r\n\r\n".encode("utf-8")
+    raw2 = f"data: {json.dumps(ev2, ensure_ascii=False)}\r\n\r\n".encode("utf-8")
+    # Cortar exatamente dentro de 'ç' (C3 A7) e '🚀' (F0 9F 9A 80) e entre \r e \n
+    idx_c = raw1.index("ç".encode("utf-8")) + 1
+    idx_rocket = raw1.index("🚀".encode("utf-8")) + 2
+    idx_crlf = len(raw1) - 3
+    chunks = [raw1[:idx_c], raw1[idx_c:idx_rocket], raw1[idx_rocket:idx_crlf], raw1[idx_crlf:], raw2]
+
+    service = build_service(
+        _settings(),
+        clock,
+        env={
+            "DIALOGUE_PROVIDER": "gemini",
+            "MONTHLY_LIMIT": "1.00",
+            "GEMINI_MODEL": ALLOWED_GEMINI_MODEL,
+            "GEMINI_API_KEY": "synthetic-key",
+        },
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream; charset=utf-8"},
+                stream=_ByteChunksStream(chunks),
+            )
+        ),
+        tariff=_tariff(),
+    )
+
+    async def _run() -> list[Segment]:
+        async with aclosing(service.responder(_ctx(), _turn(), Cancellation(0))) as gen:
+            return [s async for s in gen]
+
+    segs = asyncio.run(_run())
+    assert [s.text for s in segs] == ["Olá, coração! 🚀"]
+
+
+def test_g04_read_timeout_sse_unavailable_and_1mib_limit() -> None:
+    clock = FakeClock()
+    env = {
+        "DIALOGUE_PROVIDER": "gemini",
+        "MONTHLY_LIMIT": "1.00",
+        "GEMINI_MODEL": ALLOWED_GEMINI_MODEL,
+        "GEMINI_API_KEY": "synthetic-key",
+    }
+
+    # 1. httpx.ReadTimeout (diferente de status 408)
+    svc_timeout = build_service(
+        _settings(),
+        clock,
+        env=env,
+        transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ReadTimeout("read-timeout"))),
+        tariff=_tariff(),
+    )
+    with pytest.raises(DialogueError) as exc_to:
+        asyncio.run(anext(svc_timeout.responder(_ctx(), _turn(turn_id="t-to"), Cancellation(0))))
+    assert (exc_to.value.code, exc_to.value.retryable) == ("TIMEOUT", True)
+
+    # 2. SSE UNAVAILABLE
+    sse_unavail = _sse_event({"error": {"code": 503, "status": "UNAVAILABLE"}})
+    svc_unavail = build_service(
+        _settings(),
+        clock,
+        env=env,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=sse_unavail)
+        ),
+        tariff=_tariff(),
+    )
+    with pytest.raises(DialogueError) as exc_un:
+        asyncio.run(anext(svc_unavail.responder(_ctx(), _turn(turn_id="t-un"), Cancellation(0))))
+    assert (exc_un.value.code, exc_un.value.retryable) == ("UNAVAILABLE", True)
+
+    # 3. Limite agregado de corpo > 1 MiB (1_048_576 bytes)
+    chunk_32k = b"a" * 32_768
+    big_chunks = [b"data: " + chunk_32k + b"\n" for _ in range(33)]
+    svc_big = build_service(
+        _settings(),
+        clock,
+        env=env,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                stream=_ByteChunksStream(big_chunks),
+            )
+        ),
+        tariff=_tariff(),
+    )
+    with pytest.raises(DialogueError) as exc_big:
+        asyncio.run(anext(svc_big.responder(_ctx(), _turn(turn_id="t-big"), Cancellation(0))))
+    assert (exc_big.value.code, exc_big.value.retryable) == ("PROTOCOL", False)
+
+
+@pytest.mark.parametrize("bad_reason", [[], {}, 123, True])
+def test_g05_non_textual_finish_reason_returns_protocol_and_retains_hold(bad_reason: object) -> None:
+    clock = FakeClock()
+    calls = 0
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        body = _sse_event(
+            {
+                "modelVersion": ALLOWED_GEMINI_MODEL,
+                "candidates": [{"index": 0, "finishReason": bad_reason}],
+            }
+        )
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=body)
+
+    service = build_service(
+        _settings(),
+        clock,
+        env={
+            "DIALOGUE_PROVIDER": "gemini",
+            "MONTHLY_LIMIT": "1.00",
+            "GEMINI_MODEL": ALLOWED_GEMINI_MODEL,
+            "GEMINI_API_KEY": "synthetic-key",
+        },
+        transport=httpx.MockTransport(_handler),
+        tariff=_tariff(),
+    )
+    with pytest.raises(DialogueError) as exc:
+        asyncio.run(anext(service.responder(_ctx(), _turn(), Cancellation(0))))
+    assert (exc.value.code, exc.value.retryable, exc.value.partial) == ("PROTOCOL", False, False)
+    assert calls == 1
+    assert service._budget.exposure(clock.now().strftime("%Y-%m")) == 10_880
+
+
+def test_g06_root_info_logs_exclude_url_and_preserve_global_httpx_policy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FakeClock()
+    env = {
+        "DIALOGUE_PROVIDER": "gemini",
+        "MONTHLY_LIMIT": "1.00",
+        "GEMINI_MODEL": ALLOWED_GEMINI_MODEL,
+        "GEMINI_API_KEY": "synthetic-key",
+    }
+    ok_body = _sse_event(
+        {
+            "modelVersion": ALLOWED_GEMINI_MODEL,
+            "candidates": [{"index": 0, "content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+        }
+    )
+    svc_ok = build_service(
+        _settings(),
+        clock,
+        env=env,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=ok_body)
+        ),
+        tariff=_tariff(),
+    )
+    svc_429 = build_service(
+        _settings(),
+        clock,
+        env=env,
+        transport=httpx.MockTransport(lambda _r: httpx.Response(429)),
+        tariff=_tariff(),
+    )
+
+    async def _run() -> None:
+        async with aclosing(svc_ok.responder(_ctx(), _turn(turn_id="t-ok"), Cancellation(0))) as gen:
+            assert [s.text async for s in gen] == ["ok"]
+        with pytest.raises(DialogueError) as exc:
+            await anext(svc_429.responder(_ctx(), _turn(turn_id="t-429"), Cancellation(0)))
+        assert exc.value.code == "QUOTA"
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(_run())
+    assert not any(
+        "https://" in rec.getMessage() or "generativelanguage.googleapis.com" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+    # Política global do logger httpx fora do GeminiProvider não é alterada
+    caplog.clear()
+    async def _outside() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200))) as client:
+            await client.get("https://example.invalid/ping")
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(_outside())
+    assert any("https://example.invalid/ping" in rec.getMessage() for rec in caplog.records)

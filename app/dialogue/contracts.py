@@ -123,6 +123,10 @@ class Context:
     def __post_init__(self) -> None:
         if not isinstance(self.scope, Scope):
             raise DialogueError("INVALID_INPUT")
+        if not isinstance(self.allowed, bool) or not isinstance(self.deleted, bool):
+            raise DialogueError("ACCESS_DENIED")
+        if not isinstance(self.memory_opt_in, bool) or not isinstance(self.first_turn, bool):
+            raise DialogueError("INVALID_INPUT")
         if not isinstance(self.history, tuple):
             raise DialogueError("INVALID_INPUT")
 

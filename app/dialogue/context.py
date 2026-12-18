@@ -41,7 +41,7 @@ def _utf8_bytes(text: str) -> int:
 
 
 def validate_access(contexto: Context, turno: Turn, settings: Settings) -> None:
-    if not contexto.allowed or contexto.deleted:
+    if contexto.allowed is not True or contexto.deleted is not False:
         raise DialogueError("ACCESS_DENIED")
     if not settings.instance_name or contexto.scope.instance != settings.instance_name:
         raise DialogueError("ACCESS_DENIED")
@@ -51,7 +51,7 @@ def validate_access(contexto: Context, turno: Turn, settings: Settings) -> None:
         raise DialogueError("ACCESS_DENIED")
     if contexto.scope.character_id != "senna" or contexto.scope.version != "v1":
         raise DialogueError("ACCESS_DENIED")
-    if turno.channel == "call" and not settings.calls_enabled:
+    if turno.channel == "call" and settings.calls_enabled is not True:
         raise DialogueError("ACCESS_DENIED")
 
 
@@ -65,7 +65,7 @@ def build_prompt(contexto: Context, turno: Turn, settings: Settings, clock: Cloc
         raise DialogueError("CONTEXT_LIMIT")
 
     line2 = f"Canal: {turno.channel}. Sem fontes verificadas neste turno; não confirme fatos históricos."
-    if not contexto.first_turn:
+    if contexto.first_turn is not True:
         line2 += " A apresentação já ocorreu."
     system = f"{SENNA_BASE_SYSTEM}\n{line2}"
     system_bytes = _utf8_bytes(system)
@@ -74,7 +74,7 @@ def build_prompt(contexto: Context, turno: Turn, settings: Settings, clock: Cloc
         raise DialogueError("CONTEXT_LIMIT")
 
     now = clock.now().astimezone(timezone.utc)
-    cross_memory = bool(settings.memory_enabled and contexto.memory_opt_in)
+    cross_memory = settings.memory_enabled is True and contexto.memory_opt_in is True
     target = turno.scope
 
     eligible: list[Past] = []

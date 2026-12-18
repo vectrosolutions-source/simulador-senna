@@ -137,6 +137,7 @@ class DialogueService:
         stream: AsyncGenerator[Delta | End, None] | None = None
         next_task: asyncio.Task[object] | None = None
         cancel_task: asyncio.Task[object] | None = None
+        has_primary_error = False
 
         try:
             prompt = build_prompt(contexto, turno, self._settings, self._clock)
@@ -267,6 +268,7 @@ class DialogueService:
                 cost_micro=cost_micro,
             )
         except DialogueError as err:
+            has_primary_error = True
             if hold is not None and not hold_finished:
                 await self._budget.finish(hold, "uncertain" if dispatched else "released")
                 hold_finished = True
@@ -285,6 +287,7 @@ class DialogueService:
                 ) from None
             raise
         except (asyncio.CancelledError, GeneratorExit):
+            has_primary_error = True
             if hold is not None and not hold_finished:
                 await self._budget.finish(hold, "uncertain" if dispatched else "released")
                 hold_finished = True
@@ -297,6 +300,7 @@ class DialogueService:
             )
             raise
         except Exception:
+            has_primary_error = True
             if hold is not None and not hold_finished:
                 await self._budget.finish(hold, "uncertain" if dispatched else "released")
                 hold_finished = True
@@ -309,8 +313,44 @@ class DialogueService:
             )
             raise DialogueError("INTERNAL", retryable=False, partial=partial) from None
         finally:
-            await _cancel_and_drain(next_task)
-            await _cancel_and_drain(cancel_task)
-            if stream is not None and hasattr(stream, "aclose"):
-                await stream.aclose()
-            self._active_contacts.discard(contact_key)
+            try:
+                await _cancel_and_drain(next_task)
+                await _cancel_and_drain(cancel_task)
+                if hold is not None and not hold_finished:
+                    hold_finished = True
+                    try:
+                        await self._budget.finish(
+                            hold, "uncertain" if dispatched else "released"
+                        )
+                    except Exception:
+                        if not has_primary_error:
+                            self._log_event(
+                                trace_id=trace_id,
+                                event="error",
+                                code="INTERNAL",
+                                partial=partial,
+                                start_mono=start_mono,
+                            )
+                            raise DialogueError(
+                                "INTERNAL", retryable=False, partial=partial
+                            ) from None
+                if stream is not None and hasattr(stream, "aclose"):
+                    try:
+                        await stream.aclose()
+                    except (asyncio.CancelledError, GeneratorExit):
+                        if not has_primary_error:
+                            raise
+                    except Exception:
+                        if not has_primary_error:
+                            self._log_event(
+                                trace_id=trace_id,
+                                event="error",
+                                code="INTERNAL",
+                                partial=partial,
+                                start_mono=start_mono,
+                            )
+                            raise DialogueError(
+                                "INTERNAL", retryable=False, partial=partial
+                            ) from None
+            finally:
+                self._active_contacts.discard(contact_key)
