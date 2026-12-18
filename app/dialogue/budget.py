@@ -21,6 +21,8 @@ from app.dialogue.contracts import (
 
 _MONTHLY_LIMIT_RE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?", re.ASCII)
 _LOGGER = logging.getLogger("app.dialogue")
+_MAX_INPUT_TOKENS = 8192
+_MAX_OUTPUT_TOKENS = 256
 
 Outcome = Literal["released", "settled", "uncertain"]
 
@@ -165,7 +167,7 @@ class Budget:
                 raise DialogueError("DUPLICATE")
 
             month = now.strftime("%Y-%m")
-            reserve_amount = calculate_cost_micro(8192, 256, self._tariff)
+            reserve_amount = calculate_cost_micro(_MAX_INPUT_TOKENS, _MAX_OUTPUT_TOKENS, self._tariff)
             if self._month_exposure(month) + reserve_amount > self._limit_micro:
                 raise DialogueError("BUDGET_EXCEEDED")
 
@@ -224,7 +226,12 @@ class Budget:
                 self._reserved[month] -= hold.amount_micro
                 self._settled[month] += actual_cost
                 self._maybe_emit_budget_80(month)
-                if actual_cost > hold.amount_micro or self._month_exposure(month) > self._limit_micro:
+                if (
+                    usage.input_tokens > _MAX_INPUT_TOKENS
+                    or usage.output_tokens > _MAX_OUTPUT_TOKENS
+                    or actual_cost > hold.amount_micro
+                    or self._month_exposure(month) > self._limit_micro
+                ):
                     self._frozen = True
                     raise DialogueError("USAGE_OVERRUN")
                 return

@@ -208,3 +208,32 @@ def test_b03_finish_outcomes_idempotency_utc_rollover_and_freeze() -> None:
         assert exc_over_frozen.value.code == "LEDGER_ERROR"
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("usage", [Usage(8193, 0), Usage(0, 257)])
+def test_b03_usage_overrun_on_token_caps(usage: Usage) -> None:
+    clock = FakeClock()
+    tariff = Tariff(
+        model_id="gemini-3.8-flash",
+        price_version="2026-12",
+        effective_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        currency="USD",
+        input_rate=1_250_000,
+        output_rate=2_500_000,
+    )
+    budget = Budget(50_000, tariff, clock)
+
+    async def _run() -> None:
+        hold = await budget.reserve("s1", "t-cap")
+        expected_cost = calculate_cost_micro(usage.input_tokens, usage.output_tokens, tariff)
+        assert expected_cost <= hold.amount_micro
+        with pytest.raises(DialogueError) as exc:
+            await budget.finish(hold, "settled", usage)
+        assert exc.value.code == "USAGE_OVERRUN"
+        month = clock.now().strftime("%Y-%m")
+        assert budget.exposure(month) == expected_cost
+        with pytest.raises(DialogueError) as exc_frozen:
+            await budget.reserve("s1", "t-after")
+        assert exc_frozen.value.code == "LEDGER_ERROR"
+
+    asyncio.run(_run())

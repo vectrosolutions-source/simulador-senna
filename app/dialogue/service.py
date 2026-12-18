@@ -247,8 +247,8 @@ class DialogueService:
 
             cost_micro: int | None = None
             if hold is not None:
-                await self._budget.finish(hold, "settled", end_event.usage)
                 hold_finished = True
+                await self._budget.finish(hold, "settled", end_event.usage)
                 if self._budget._tariff is not None:
                     cost_micro = calculate_cost_micro(
                         end_event.usage.input_tokens,

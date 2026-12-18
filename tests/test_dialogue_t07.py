@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
+import logging
 import socket
+from typing import Literal
 
 import pytest
 
@@ -24,9 +26,11 @@ from app.dialogue import (
     Prompt,
     Scope,
     Segment,
+    Tariff,
     Turn,
     Usage,
     build_prompt,
+    calculate_cost_micro,
 )
 from app.providers import FakeProvider, build_service
 
@@ -548,3 +552,61 @@ def test_d06_hostile_prompt_and_protocol_errors() -> None:
             assert exc.value.code == "PROTOCOL"
 
         asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [Usage(9000, 300), Usage(0, 257)],
+)
+def test_d06_usage_overrun_preserves_partial_and_logs_error(
+    caplog: pytest.LogCaptureFixture,
+    usage: Usage,
+) -> None:
+    clock = FakeClock()
+    tariff = Tariff(
+        model_id="gemini-3.8-flash",
+        price_version="2026-12",
+        effective_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        currency="USD",
+        input_rate=1_250_000,
+        output_rate=2_500_000,
+    )
+    budget = Budget(100_000, tariff, clock)
+
+    async def _script(_p: Prompt, _c: Cancellation) -> AsyncGenerator[Delta | End, None]:
+        yield Delta("parcial ")
+        yield End(usage)
+
+    class _GeminiDoubleProvider(_CountingDoubleProvider):
+        name: Literal["fake", "gemini"] = "gemini"  # type: ignore[assignment]
+        model_id = "gemini-3.8-flash"
+
+    provider = _GeminiDoubleProvider(_script)
+    service = DialogueService(provider, _settings(), budget, clock)
+
+    async def _run() -> None:
+        received: list[Segment] = []
+        with caplog.at_level(logging.INFO, logger="app.dialogue"):
+            with pytest.raises(DialogueError) as exc:
+                async with aclosing(service.responder(_ctx(), _turn(), Cancellation(0))) as gen:
+                    async for seg in gen:
+                        received.append(seg)
+        assert [s.text for s in received] == ["parcial "]
+        assert exc.value.code == "USAGE_OVERRUN"
+        assert exc.value.partial is True
+        assert exc.value.retryable is False
+        month = clock.now().strftime("%Y-%m")
+        assert budget.exposure(month) == calculate_cost_micro(
+            usage.input_tokens, usage.output_tokens, tariff
+        )
+        assert any(
+            getattr(r, "event", None) == "error"
+            and getattr(r, "code", None) == "USAGE_OVERRUN"
+            and getattr(r, "partial", None) is True
+            for r in caplog.records
+        )
+        with pytest.raises(DialogueError) as exc_frozen:
+            await budget.reserve("sess-1", "t-next")
+        assert exc_frozen.value.code == "LEDGER_ERROR"
+
+    asyncio.run(_run())
