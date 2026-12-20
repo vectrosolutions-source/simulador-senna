@@ -80,13 +80,29 @@ def test_authorized_text_gets_single_fixed_reply_and_ignores_resend(tmp_path: Pa
 
     r1 = client.post("/webhooks/gateway", json=_msg_payload(msg_id="M1"), headers=headers)
     r2 = client.post("/webhooks/gateway", json=_msg_payload(msg_id="M1"), headers=headers)
+    # Também resolve quando SenderAlt é @lid mas Chat/Sender traz @s.whatsapp.net
+    r3 = client.post(
+        "/webhooks/gateway",
+        json=_msg_payload(
+            msg_id="M2-LID-ALT",
+            sender="553195132323@s.whatsapp.net",
+            sender_alt="245457448108073@lid",
+            chat="553195132323@s.whatsapp.net",
+        ),
+        headers=headers,
+    )
 
     assert r1.status_code == 200
     assert r1.json() == {"action": "replied", "event_id": "M1", "outbox_status": "sent"}
     assert r2.status_code == 200
     assert r2.json() == {"action": "ignored_duplicate", "event_id": "M1", "outbox_status": None}
-    assert sender.sent == [("553195132323@s.whatsapp.net", FIXED_TEST_REPLY)]
-    assert len(repo.list_outbox(status="sent")) == 1
+    assert r3.status_code == 200
+    assert r3.json() == {"action": "replied", "event_id": "M2-LID-ALT", "outbox_status": "sent"}
+    assert sender.sent == [
+        ("553195132323@s.whatsapp.net", FIXED_TEST_REPLY),
+        ("553195132323@s.whatsapp.net", FIXED_TEST_REPLY),
+    ]
+    assert len(repo.list_outbox(status="sent")) == 2
 
 
 def test_own_message_group_unauthorized_and_invalid_signature_produce_zero_outputs(tmp_path: Path) -> None:

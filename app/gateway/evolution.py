@@ -168,13 +168,13 @@ def normalize_text_webhook(
     if not event_id:
         return None, "ignored_missing_id"
 
-    candidates = [
+    raw_candidates = [
         str(info.get("SenderAlt") or info.get("senderAlt") or "").strip(),
-        chat if "@s.whatsapp.net" in chat else "",
         str(info.get("Sender") or info.get("sender") or "").strip(),
         chat,
     ]
-    contact = next((c for c in candidates if c), "unknown")
+    phone_jid = next((c for c in raw_candidates if "@s.whatsapp.net" in c), "")
+    contact = phone_jid or next((c for c in raw_candidates if c), "unknown")
     instance = str(payload.get("instance") or data.get("instance") or default_instance)
 
     ts_raw = info.get("Timestamp") or info.get("timestamp") or payload.get("at")
