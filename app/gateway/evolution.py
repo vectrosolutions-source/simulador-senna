@@ -71,7 +71,9 @@ def normalize_call_webhook(
         return None
 
     creator = str(
-        data.get("CallCreator")
+        data.get("CallCreatorAlt")
+        or data.get("callCreatorAlt")
+        or data.get("CallCreator")
         or data.get("callCreator")
         or data.get("From")
         or data.get("from")

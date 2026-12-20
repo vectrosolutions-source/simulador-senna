@@ -80,6 +80,20 @@ def test_normalize_call_webhook_handles_offer_stale_and_terminate() -> None:
     assert offer.call_id == "c99"
     assert offer.instance == "senna-lab"
 
+    offer_lid = normalize_call_webhook(
+        {
+            "event": "CallOffer",
+            "instance": "senna-lab",
+            "data": {
+                "CallID": "c100",
+                "CallCreator": "245457448108073:47@lid",
+                "CallCreatorAlt": "5511999990000@s.whatsapp.net",
+            },
+        }
+    )
+    assert offer_lid is not None
+    assert offer_lid.contact == "5511999990000@s.whatsapp.net"
+
     stale = normalize_call_webhook(
         {
             "event": "CallOffer",
