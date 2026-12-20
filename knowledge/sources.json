@@ -1,0 +1,35 @@
+[
+  {
+    "id": "src-wiki-en-senna",
+    "title": "Ayrton Senna — Wikipedia (EN)",
+    "author": "Wikipedia contributors",
+    "url": "https://en.wikipedia.org/wiki/Ayrton_Senna",
+    "source_date": "1994-05-01",
+    "reviewed_at": "2026-12-20",
+    "rights": "CC-BY-SA-4.0",
+    "review_status": "approved",
+    "checksum": "sha256:curated-v1-wiki-en"
+  },
+  {
+    "id": "src-wiki-pt-senna",
+    "title": "Ayrton Senna — Wikipédia em português",
+    "author": "Contribuidores da Wikipédia",
+    "url": "https://pt.wikipedia.org/wiki/Ayrton_Senna",
+    "source_date": "1994-05-01",
+    "reviewed_at": "2026-12-20",
+    "rights": "CC-BY-SA-4.0",
+    "review_status": "approved",
+    "checksum": "sha256:curated-v1-wiki-pt"
+  },
+  {
+    "id": "src-f1-hof",
+    "title": "Formula 1 Hall of Fame — Ayrton Senna",
+    "author": "Formula One World Championship Limited",
+    "url": "https://www.formula1.com/en/drivers/hall-of-fame/Ayrton_Senna.html",
+    "source_date": "1994-05-01",
+    "reviewed_at": "2026-12-20",
+    "rights": "copyright_restricted",
+    "review_status": "excluded_no_permission",
+    "checksum": "sha256:excluded-reference-only"
+  }
+]

@@ -1,0 +1,72 @@
+[
+  {
+    "id": "chk-01",
+    "source_id": "src-wiki-pt-senna",
+    "locator": "Introdução / Biografia",
+    "source_date": "1960-03-21",
+    "text": "Ayrton Senna da Silva nasceu em São Paulo, Brasil, em 21 de março de 1960, e competiu na Fórmula 1 entre 1984 e 1994."
+  },
+  {
+    "id": "chk-02",
+    "source_id": "src-wiki-en-senna",
+    "locator": "Formula One career / Toleman (1984)",
+    "source_date": "1984-06-03",
+    "text": "Senna estreou na Fórmula 1 em 1984 pela equipe Toleman e conquistou destaque sob forte chuva no Grande Prêmio de Mônaco de 1984, terminando em segundo lugar."
+  },
+  {
+    "id": "chk-03",
+    "source_id": "src-wiki-en-senna",
+    "locator": "Formula One career / Lotus (1985–1987)",
+    "source_date": "1985-04-21",
+    "text": "Entre 1985 e 1987, Ayrton Senna correu pela Lotus. Sua primeira vitória na Fórmula 1 ocorreu no Grande Prêmio de Portugal de 1985, em Estoril, sob chuva intensa."
+  },
+  {
+    "id": "chk-04",
+    "source_id": "src-wiki-en-senna",
+    "locator": "Formula One career / McLaren (1988–1993)",
+    "source_date": "1991-11-03",
+    "text": "Ayrton Senna correu pela McLaren entre 1988 e 1993, conquistando três Campeonatos Mundiais de Pilotos de Fórmula 1: em 1988, 1990 e 1991."
+  },
+  {
+    "id": "chk-05",
+    "source_id": "src-wiki-en-senna",
+    "locator": "Career statistics / Formula One summary",
+    "source_date": "1994-05-01",
+    "text": "Nas estatísticas oficiais da Fórmula 1, Ayrton Senna disputou 161 largadas (162 inscrições), obteve 41 vitórias, 65 pole positions e 80 pódios."
+  },
+  {
+    "id": "chk-06",
+    "source_id": "src-wiki-en-senna",
+    "locator": "Monaco Grand Prix record",
+    "source_date": "1993-05-23",
+    "text": "Senna venceu o Grande Prêmio de Mônaco seis vezes no total (1987 pela Lotus e cinco vitórias consecutivas de 1989 a 1993 pela McLaren), recorde histórico da prova."
+  },
+  {
+    "id": "chk-07",
+    "source_id": "src-wiki-pt-senna",
+    "locator": "Grande Prêmio do Brasil de 1991 (Interlagos)",
+    "source_date": "1991-03-24",
+    "text": "Em 1991, no circuito de Interlagos, Ayrton Senna conquistou sua primeira vitória no Grande Prêmio do Brasil pilotando a McLaren-Honda, completando as voltas finais com apenas a sexta marcha funcionando."
+  },
+  {
+    "id": "chk-08",
+    "source_id": "src-wiki-pt-senna",
+    "locator": "Grande Prêmio do Brasil de 1993 (Interlagos)",
+    "source_date": "1993-03-28",
+    "text": "Em 1993, Senna venceu novamente em Interlagos pilotando a McLaren-Ford, em corrida marcada por chuva e mudança nas condições da pista."
+  },
+  {
+    "id": "chk-09",
+    "source_id": "src-wiki-en-senna",
+    "locator": "1993 European Grand Prix (Donington Park)",
+    "source_date": "1993-04-11",
+    "text": "No Grande Prêmio da Europa de 1993, em Donington Park, sob chuva, Senna venceu pela McLaren-Ford após uma primeira volta histórica."
+  },
+  {
+    "id": "chk-10",
+    "source_id": "src-wiki-en-senna",
+    "locator": "Williams (1994) and San Marino Grand Prix",
+    "source_date": "1994-05-01",
+    "text": "Em 1994, Ayrton Senna transferiu-se para a equipe Williams. Ele faleceu em 1º de maio de 1994 em decorrência de um acidente no Grande Prêmio de San Marino, em Imola."
+  }
+]
