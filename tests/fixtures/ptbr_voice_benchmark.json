@@ -1,0 +1,32 @@
+{
+  "version": "v1",
+  "language": "pt-BR",
+  "description": "Conjunto padronizado de frases autorizadas sintéticas para comparação de STT e TTS (T09 / VALIDACAO.md).",
+  "phrases": [
+    {
+      "id": "p01",
+      "text": "Olá, eu sou uma simulação por inteligência artificial inspirada na trajetória pública de Ayrton Senna.",
+      "focus": "identificação inicial e naturalidade em pt-BR"
+    },
+    {
+      "id": "p02",
+      "text": "Em Interlagos, a chuva muda o traçado a cada volta e exige precisão total no acelerador.",
+      "focus": "pronúncia de Interlagos e ritmo de fala"
+    },
+    {
+      "id": "p03",
+      "text": "Correr em Mônaco com a McLaren não permite margem de erro entre os guard-rails.",
+      "focus": "pronúncia de Mônaco e McLaren"
+    },
+    {
+      "id": "p04",
+      "text": "Não consegui confirmar essa declaração nas fontes históricas disponíveis, então prefiro não inventar.",
+      "focus": "clareza em resposta de recusa factual"
+    },
+    {
+      "id": "p05",
+      "text": "Quando você me interrompe na ligação, eu paro imediatamente para ouvir sua próxima pergunta.",
+      "focus": "frase curta para teste de corte e interrupção"
+    }
+  ]
+}
