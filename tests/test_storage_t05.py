@@ -17,7 +17,7 @@ def _setup_repo(tmp_path: Path, clock: FakeClock | None = None) -> StorageReposi
     repo = StorageRepository(db_file, clock=clock or FakeClock())
     with repo.connect() as conn:
         applied = apply_migrations(conn)
-        assert applied == ["0001_initial"]
+        assert "0001_initial" in applied
     repo.upsert_contact_and_conversation(
         contact_id="c-u1",
         instance="lab",
@@ -34,7 +34,8 @@ def test_migration_up_down_up_reversibility(tmp_path: Path) -> None:
     expected_tables = {"contacts", "conversations", "turns", "inbox", "outbox", "calls"}
 
     with repo.connect() as conn:
-        assert apply_migrations(conn) == ["0001_initial"]
+        applied = apply_migrations(conn)
+        assert "0001_initial" in applied
         # Idempotente ao reaplicar
         assert apply_migrations(conn) == []
 
@@ -46,8 +47,8 @@ def test_migration_up_down_up_reversibility(tmp_path: Path) -> None:
         }
         assert expected_tables.issubset(tables_after_up)
 
-        # Reversão ensaiada (DOWN)
-        assert rollback_migrations(conn, steps=1) == ["0001_initial"]
+        # Reversão ensaiada (DOWN completo)
+        assert rollback_migrations(conn, steps=len(applied)) == list(reversed(applied))
         tables_after_down = {
             r[0]
             for r in conn.execute(
@@ -57,7 +58,7 @@ def test_migration_up_down_up_reversibility(tmp_path: Path) -> None:
         assert expected_tables.isdisjoint(tables_after_down)
 
         # Reaplicação limpa após reversão (UP novamente)
-        assert apply_migrations(conn) == ["0001_initial"]
+        assert apply_migrations(conn) == applied
 
 
 def test_ten_parallel_duplicate_events_produce_single_outbox_intent(tmp_path: Path) -> None:
