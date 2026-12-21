@@ -245,6 +245,45 @@ class StorageRepository:
                 conn.execute("ROLLBACK")
                 raise
 
+    def record_user_turn(
+        self,
+        *,
+        conversation_id: str,
+        turn_id: str,
+        channel: str,
+        text: str,
+        occurred_at: datetime | None = None,
+    ) -> None:
+        ts_iso = (occurred_at or self._clock.now()).isoformat()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO turns
+                        (id, conversation_id, channel, role, text, status, occurred_at, expires_at)
+                    VALUES (?, ?, ?, 'user', ?, 'completed', ?, NULL)
+                    """,
+                    (turn_id, conversation_id, channel, text, ts_iso),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def list_turns(self, conversation_id: str) -> list[dict[str, str | None]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, conversation_id, channel, role, text, status, occurred_at, expires_at
+                FROM turns
+                WHERE conversation_id = ?
+                ORDER BY occurred_at ASC, rowid ASC
+                """,
+                (conversation_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def list_outbox(self, status: str | None = None) -> list[OutboxIntent]:
         with self.connect() as conn:
             if status is None:
