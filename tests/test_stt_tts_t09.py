@@ -75,7 +75,7 @@ def test_fake_tts_frame_alignment_cancellation_and_benchmark() -> None:
 
         # Benchmark harness funciona 100% offline com FakeTTS
         data = json.loads(Path(BENCHMARK_FIXTURE).read_text(encoding="utf-8"))
-        summary = await benchmark_tts_provider(FakeTTS(), data["phrases"])
+        summary, _audio = await benchmark_tts_provider(FakeTTS(), data["phrases"])
         assert summary["provider"] == "fake-tts"
         assert summary["phrases_count"] == 5
         assert summary["cancel_frames_before_stop"] == 2
